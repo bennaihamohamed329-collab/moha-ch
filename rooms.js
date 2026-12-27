@@ -4,28 +4,28 @@ const DEFAULT_ROOMS = [
         name: 'الروم العامة',
         desc: 'المساحة الرئيسية للجميع للنقاش والسوالف اليومية.',
         badge: '🌐',
-        img: '/assets/general.png'
+        img: 'assets/general.png'
     },
     {
         id: 'algeria',
         name: 'روم الجزائر',
         desc: 'ركن خاص بأعضاء الجزائر وأخبارهم.',
         badge: '🇩🇿',
-        img: '/assets/algeria.png'
+        img: 'assets/algeria.png'
     },
     {
         id: 'ahad-friends',
         name: 'عهد الأصدقاء',
         desc: 'دائرة خاصة للأصدقاء المقرّبين.',
         badge: '🤝',
-        img: '/assets/friends.png'
+        img: 'assets/friends.png'
     },
     {
         id: 'hala-madrid',
         name: 'هلا مدريد',
         desc: 'تجمع مشجعي الريال وتحليل المباريات.',
         badge: '👑',
-        img: '/assets/madrid.png'
+        img: 'assets/madrid.png'
     }
 ];
 
@@ -76,7 +76,7 @@ function createRoomCard(room) {
     btn.className = 'enter-btn';
     btn.textContent = 'دخول الروم';
     btn.addEventListener('click', () => {
-        window.location.href = `/chat.html?room=${encodeURIComponent(room.id)}`;
+        window.location.href = `chat.html?room=${encodeURIComponent(room.id)}`;
     });
 
     card.append(top, desc, btn);
@@ -93,7 +93,7 @@ function renderRoomsGrid() {
 function initRoomsPage() {
     const user = getSessionUser();
     if (!user) {
-        window.location.href = '/';
+        window.location.href = 'index.html';
         return;
     }
 
@@ -109,7 +109,7 @@ function initRoomsPage() {
         logoutBtn.addEventListener('click', () => {
             sessionStorage.removeItem('mouhUser');
             localStorage.removeItem('mouhUser');
-            window.location.href = '/';
+            window.location.href = 'index.html';
         });
     }
 }
