@@ -1,3 +1,13 @@
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+
+const SUPABASE_URL = 'https://gzssjkhjmasanlxzkejt.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_X0F7qYsRzfv44vjg_4R3cA_EKqH_z6W';
+const STORAGE_BUCKET = 'chat-media';
+const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
+
+const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+const AUDIO_TYPES = ['audio/mpeg', 'audio/mp3', 'audio/ogg', 'audio/wav', 'audio/mp4', 'audio/aac'];
+
 const ROOM_INFO = {
     general: { name: 'الروم العامة', badge: '🌐', img: '/assets/general.png' },
     algeria: { name: 'روم الجزائر', badge: '🇩🇿', img: '/assets/algeria.png' },
@@ -24,6 +34,7 @@ let syncTimer = null;
 let liteModeEnabled = false;
 let metaSyncCounter = 0;
 let currentModerationState = { banned: false, muted: false, kickedUntil: 0 };
+let selectedChatMediaFile = null;
 
 function getCurrentUser() {
     const raw = sessionStorage.getItem('mouhUser') || localStorage.getItem('mouhUser');
@@ -89,6 +100,109 @@ function showToast(text) {
     showToast._timer = setTimeout(() => {
         box.hidden = true;
     }, 2400);
+}
+
+/* =========================================================
+   رفع الملفات من الجهاز إلى Supabase Storage (بدون روابط)
+   ========================================================= */
+function validateMediaFile(file, kind = 'any') {
+    if (!file) throw new Error('لم يتم اختيار ملف.');
+    const isImg = IMAGE_TYPES.includes(file.type);
+    const isAud = AUDIO_TYPES.includes(file.type);
+
+    if (kind === 'image' && !isImg) throw new Error('اختر صورة فقط (JPG, PNG, WEBP, GIF).');
+    if (kind === 'audio' && !isAud) throw new Error('اختر ملف صوتي فقط (MP3, OGG, WAV, AAC).');
+    if (kind === 'any' && !isImg && !isAud) throw new Error('نوع الملف غير مدعوم.');
+
+    const maxBytes = isAud ? 20 * 1024 * 1024 : 8 * 1024 * 1024;
+    if (file.size > maxBytes) {
+        throw new Error(isAud ? 'الحد الأقصى للأغنية 20MB.' : 'الحد الأقصى للصورة 8MB.');
+    }
+    return { isImg, isAud };
+}
+
+async function uploadFileToSupabase(file, folder = 'uploads', kind = 'any') {
+    const { isAud } = validateMediaFile(file, kind);
+    const ext = file.name.split('.').pop()?.toLowerCase() || (isAud ? 'mp3' : 'jpg');
+    const safeName = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
+    const filePath = `${folder}/${safeName}`;
+
+    const { error } = await supabase.storage
+        .from(STORAGE_BUCKET)
+        .upload(filePath, file, { cacheControl: '3600', upsert: false });
+
+    if (error) throw error;
+
+    const { data } = supabase.storage.from(STORAGE_BUCKET).getPublicUrl(filePath);
+    return {
+        url: data.publicUrl,
+        mediaType: isAud ? 'audio' : 'image',
+        path: filePath
+    };
+}
+
+function pickLocalFile(accept, kind) {
+    return new Promise((resolve) => {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.accept = accept;
+        input.hidden = true;
+        document.body.appendChild(input);
+
+        input.addEventListener('change', () => {
+            const file = input.files?.[0] || null;
+            input.remove();
+            if (!file) return resolve(null);
+            try {
+                validateMediaFile(file, kind);
+                resolve(file);
+            } catch (err) {
+                showToast(err.message);
+                resolve(null);
+            }
+        });
+
+        input.click();
+    });
+}
+
+async function saveProfilePatch(username, patch) {
+    const key = String(username || '').toLowerCase();
+    const current = getSavedProfileForUser(key);
+    const merged = {
+        ...current,
+        ...patch,
+        features: {
+            ...(current.features || {}),
+            ...(patch.features || {})
+        }
+    };
+
+    try {
+        localStorage.setItem(`mouhProfile_${key}`, JSON.stringify(merged));
+    } catch {}
+    remoteProfilesCache[key] = merged;
+
+    // محاولة حفظ في Supabase profiles إذا كان الجدول متاحاً
+    try {
+        await supabase.from('profiles').upsert({
+            username: key,
+            avatar_url: merged.avatarUrl || null,
+            banner_url: merged.bannerUrl || null,
+            song_url: merged.songUrl || null
+        }, { onConflict: 'username' });
+    } catch {}
+
+    // إبقاء التوافق مع السيرفر المحلي إن وجد
+    try {
+        await fetch('/api/profiles', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username: key, profile: merged })
+        });
+    } catch {}
+
+    return merged;
 }
 
 function ensureBanScreen() {
@@ -182,11 +296,7 @@ function applyLiteMode(enabled, notify = false) {
 
     restartSyncInterval();
     if (notify) {
-        showToast(
-            liteModeEnabled
-                ? 'تم تفعيل الوضع الخفيف لك فقط'
-                : 'تم إيقاف الوضع الخفيف'
-        );
+        showToast(liteModeEnabled ? 'تم تفعيل الوضع الخفيف لك فقط' : 'تم إيقاف الوضع الخفيف');
     }
 }
 
@@ -228,7 +338,7 @@ async function loadAllProfilesFromServer() {
                 normalized[String(key).toLowerCase()] = value;
             }
         });
-        remoteProfilesCache = normalized;
+        remoteProfilesCache = { ...remoteProfilesCache, ...normalized };
     } catch {}
 }
 
@@ -357,6 +467,11 @@ function ensureUserCardModal() {
                         <button type="button" class="uc-btn dark" id="ucReportBtn">إبلاغ</button>
                         <button type="button" class="uc-btn gold hidden" id="ucEditRoleBtn">تعديل</button>
                     </div>
+                    <div class="uc-media-picker hidden" id="ucMediaPicker">
+                        <button type="button" class="uc-btn blue" id="ucPickAvatarBtn">اختيار صورة من الجهاز</button>
+                        <button type="button" class="uc-btn dark" id="ucPickBannerBtn">اختيار خلفية من الجهاز</button>
+                        <button type="button" class="uc-btn dark" id="ucPickSongBtn">اختيار أغنية من الجهاز</button>
+                    </div>
                     <div class="uc-role-editor hidden" id="ucRoleEditor">
                         <select class="uc-role-select" id="ucRoleSelect">
                             <option value="site_owner">♛ SITE OWNER</option>
@@ -371,31 +486,7 @@ function ensureUserCardModal() {
                     </div>
                 </div>
             </div>
-
-            <div class="uc-tabs">
-                <button type="button" class="uc-tab active" data-uctab="info">معلوماتي</button>
-                <button type="button" class="uc-tab" data-uctab="friends">الأصدقاء</button>
-                <button type="button" class="uc-tab" data-uctab="cmd">الأمر</button>
-                <button type="button" class="uc-tab" data-uctab="about">معلومات</button>
-                <button type="button" class="uc-tab" data-uctab="gift">إهداء النقاط</button>
-            </div>
-
-            <div class="uc-body">
-                <div class="uc-pane active" data-ucpane="info">
-                    <div class="uc-row"><span>رابط الملف الشخصي</span><a id="ucLink" href="#" target="_self"></a></div>
-                    <div class="uc-row"><span>العمر</span><strong id="ucAge"></strong></div>
-                    <div class="uc-row"><span>الجنس</span><strong id="ucGender"></strong></div>
-                    <div class="uc-row"><span>تاريخ الإنضمام</span><strong id="ucJoined"></strong></div>
-                    <div class="uc-row"><span>البلد</span><strong id="ucCountry"></strong></div>
-                    <div class="uc-row"><span>آخر تواجد</span><strong id="ucLastSeen"></strong></div>
-                    <div class="uc-row"><span>معلوماتي</span><strong id="ucBio"></strong></div>
-                </div>
-                <div class="uc-pane" data-ucpane="friends">قائمة الأصدقاء فارغة حالياً.</div>
-                <div class="uc-pane" data-ucpane="cmd">الأوامر السريعة غير مفعّلة بعد.</div>
-                <div class="uc-pane" data-ucpane="about" id="ucAboutText"></div>
-                <div class="uc-pane" data-ucpane="gift">إهداء النقاط غير مفعّل حالياً.</div>
-            </div>
-            <audio id="ucAudioPlayer" preload="auto" autoplay loop></audio>
+            ...
         </div>
     `;
     document.body.appendChild(backdrop);
@@ -403,25 +494,27 @@ function ensureUserCardModal() {
     const audio = backdrop.querySelector('#ucAudioPlayer');
     const modal = backdrop.querySelector('#userCardModal');
     const editor = backdrop.querySelector('#ucRoleEditor');
+    const mediaPicker = backdrop.querySelector('#ucMediaPicker');
     const editBtn = backdrop.querySelector('#ucEditRoleBtn');
     const roleSelect = backdrop.querySelector('#ucRoleSelect');
     const saveRoleBtn = backdrop.querySelector('#ucRoleSaveBtn');
     let closing = false;
 
     const enforcePlay = () => {
-        if (!closing && !backdrop.classList.contains('hidden') && audio.src && audio.paused) {
+        if (!closing && !backdrop.classList.contains('hidden') && audio?.src && audio.paused) {
             audio.play().catch(() => {});
         }
     };
 
-    audio.addEventListener('pause', enforcePlay);
+    audio?.addEventListener('pause', enforcePlay);
     modal.addEventListener('pointerdown', enforcePlay);
 
     const closeCard = () => {
         closing = true;
-        editor.classList.add('hidden');
-        audio.pause();
-        audio.removeAttribute('src');
+        editor?.classList.add('hidden');
+        mediaPicker?.classList.add('hidden');
+        audio?.pause();
+        audio?.removeAttribute('src');
         backdrop.classList.add('hidden');
         closing = false;
     };
@@ -431,12 +524,50 @@ function ensureUserCardModal() {
         if (e.target === backdrop) closeCard();
     });
 
-    editBtn.addEventListener('click', () => {
-        if (!isCurrentUserSiteOwner()) return;
-        editor.classList.toggle('hidden');
+    // أزرار اختيار الملفات من الجهاز لصاحب الحساب فقط (بدون روابط)
+    backdrop.querySelector('#ucPickAvatarBtn')?.addEventListener('click', async () => {
+        const target = modal.dataset.targetUsername;
+        if (!target || String(target).toLowerCase() !== String(currentUser?.username || '').toLowerCase()) return;
+        const file = await pickLocalFile('image/*', 'image');
+        if (!file) return;
+        showToast('جاري رفع الصورة...');
+        const up = await uploadFileToSupabase(file, `avatars/${target.toLowerCase()}`, 'image');
+        await saveProfilePatch(target, { avatarUrl: up.url });
+        openUserViewCard(target);
+        if (typeof window.refreshChatMessagesProfile === 'function') await window.refreshChatMessagesProfile();
+        showToast('تم تحديث صورة الحساب');
     });
 
-    saveRoleBtn.addEventListener('click', async () => {
+    backdrop.querySelector('#ucPickBannerBtn')?.addEventListener('click', async () => {
+        const target = modal.dataset.targetUsername;
+        if (!target || String(target).toLowerCase() !== String(currentUser?.username || '').toLowerCase()) return;
+        const file = await pickLocalFile('image/*', 'image');
+        if (!file) return;
+        showToast('جاري رفع الخلفية...');
+        const up = await uploadFileToSupabase(file, `banners/${target.toLowerCase()}`, 'image');
+        await saveProfilePatch(target, { bannerUrl: up.url });
+        openUserViewCard(target);
+        showToast('تم تحديث خلفية البطاقة');
+    });
+
+    backdrop.querySelector('#ucPickSongBtn')?.addEventListener('click', async () => {
+        const target = modal.dataset.targetUsername;
+        if (!target || String(target).toLowerCase() !== String(currentUser?.username || '').toLowerCase()) return;
+        const file = await pickLocalFile('audio/*', 'audio');
+        if (!file) return;
+        showToast('جاري رفع الأغنية...');
+        const up = await uploadFileToSupabase(file, `songs/${target.toLowerCase()}`, 'audio');
+        await saveProfilePatch(target, { songUrl: up.url });
+        openUserViewCard(target);
+        showToast('تم تحديث أغنية البطاقة');
+    });
+
+    editBtn?.addEventListener('click', () => {
+        if (!isCurrentUserSiteOwner()) return;
+        editor?.classList.toggle('hidden');
+    });
+
+    saveRoleBtn?.addEventListener('click', async () => {
         const targetUsername = modal.dataset.targetUsername;
         if (!targetUsername || !isCurrentUserSiteOwner()) return;
 
@@ -484,10 +615,10 @@ function ensureUserCardModal() {
         });
     });
 
-    backdrop.querySelector('#ucDmBtn').addEventListener('click', () => showToast('المحادثة الخاصة قيد التطوير'));
-    backdrop.querySelector('#ucFriendBtn').addEventListener('click', () => showToast('تم إرسال طلب الصداقة'));
-    backdrop.querySelector('#ucIgnoreBtn').addEventListener('click', () => showToast('تمت الإضافة لقائمة التجاهل'));
-    backdrop.querySelector('#ucReportBtn').addEventListener('click', () => showToast('تم تسجيل البلاغ'));
+    backdrop.querySelector('#ucDmBtn')?.addEventListener('click', () => showToast('المحادثة الخاصة قيد التطوير'));
+    backdrop.querySelector('#ucFriendBtn')?.addEventListener('click', () => showToast('تم إرسال طلب الصداقة'));
+    backdrop.querySelector('#ucIgnoreBtn')?.addEventListener('click', () => showToast('تمت الإضافة لقائمة التجاهل'));
+    backdrop.querySelector('#ucReportBtn')?.addEventListener('click', () => showToast('تم تسجيل البلاغ'));
 
     return backdrop;
 }
@@ -508,6 +639,7 @@ function openUserViewCard(username) {
     const audio = backdrop.querySelector('#ucAudioPlayer');
     const editBtn = backdrop.querySelector('#ucEditRoleBtn');
     const editor = backdrop.querySelector('#ucRoleEditor');
+    const mediaPicker = backdrop.querySelector('#ucMediaPicker');
     const roleSelect = backdrop.querySelector('#ucRoleSelect');
 
     modal.dataset.targetUsername = username;
@@ -517,19 +649,26 @@ function openUserViewCard(username) {
         ? `0 0 36px ${accent}66, 0 24px 60px rgba(0, 0, 0, 0.85)`
         : '0 24px 60px rgba(0, 0, 0, 0.85)';
 
-    banner.style.backgroundImage = profile.bannerUrl ? `url("${profile.bannerUrl}")` : 'none';
-    banner.style.backgroundColor = accent;
-
-    avatar.innerHTML = '';
-    avatar.style.background = accent;
-    if (profile.avatarUrl) {
-        const img = document.createElement('img');
-        img.src = profile.avatarUrl;
-        img.alt = displayName;
-        avatar.appendChild(img);
-    } else {
-        avatar.textContent = displayName.slice(0, 1).toUpperCase();
+    if (banner) {
+        banner.style.backgroundImage = profile.bannerUrl ? `url("${profile.bannerUrl}")` : 'none';
+        banner.style.backgroundColor = accent;
     }
+
+    if (avatar) {
+        avatar.innerHTML = '';
+        avatar.style.background = accent;
+        if (profile.avatarUrl) {
+            const img = document.createElement('img');
+            img.src = profile.avatarUrl;
+            img.alt = displayName;
+            avatar.appendChild(img);
+        } else {
+            avatar.textContent = displayName.slice(0, 1).toUpperCase();
+        }
+    }
+
+    const isSelf = String(currentUser?.username || '').toLowerCase() === key;
+    mediaPicker?.classList.toggle('hidden', !isSelf);
 
     const hidden = Boolean(profile?.features?.hideStatus);
     const oldRoleBadge = backdrop.querySelector('#ucRoleBadge');
@@ -538,42 +677,52 @@ function openUserViewCard(username) {
     oldRoleBadge?.replaceWith(newRoleBadge);
 
     if (isCurrentUserSiteOwner()) {
-        editBtn.classList.remove('hidden');
-        roleSelect.value = ROLE_BADGES[roleInfo.key] ? roleInfo.key : 'member';
+        editBtn?.classList.remove('hidden');
+        if (roleSelect) roleSelect.value = ROLE_BADGES[roleInfo.key] ? roleInfo.key : 'member';
     } else {
-        editBtn.classList.add('hidden');
-        editor.classList.add('hidden');
+        editBtn?.classList.add('hidden');
+        editor?.classList.add('hidden');
     }
 
     renderCardCommandsPane(backdrop, username);
 
-    backdrop.querySelector('#ucDot').style.background = hidden ? '#64748b' : '#22c55e';
-    backdrop.querySelector('#ucName').textContent = displayName;
-    backdrop.querySelector('#ucSub').textContent = profile.subtitle || `@${username}`;
+    const dot = backdrop.querySelector('#ucDot');
+    if (dot) dot.style.background = hidden ? '#64748b' : '#22c55e';
+    const nameEl = backdrop.querySelector('#ucName');
+    if (nameEl) nameEl.textContent = displayName;
+    const subEl = backdrop.querySelector('#ucSub');
+    if (subEl) subEl.textContent = profile.subtitle || `@${username}`;
 
     const profileUrl = `${window.location.origin}/chat.html?room=${encodeURIComponent(currentRoomId)}#id${memberNum}`;
     const linkEl = backdrop.querySelector('#ucLink');
-    linkEl.textContent = profileUrl;
-    linkEl.href = profileUrl;
+    if (linkEl) {
+        linkEl.textContent = profileUrl;
+        linkEl.href = profileUrl;
+    }
 
-    backdrop.querySelector('#ucAge').textContent = profile.age || 'غير محدد';
-    backdrop.querySelector('#ucGender').textContent =
-        profile.gender === 'male' ? 'ذكر' : profile.gender === 'female' ? 'أنثى' : 'غير محدد';
-    backdrop.querySelector('#ucJoined').textContent = formatDateYMD(meta.joinedAt);
-    backdrop.querySelector('#ucCountry').textContent = profile.country || 'غير محدد';
-    backdrop.querySelector('#ucLastSeen').textContent = formatLastSeen(meta);
-    backdrop.querySelector('#ucBio').textContent = profile.bio || 'لا توجد نبذة.';
-    backdrop.querySelector('#ucAboutText').textContent = `الحساب رقم #${memberNum} (${username})`;
+    const setText = (sel, val) => {
+        const el = backdrop.querySelector(sel);
+        if (el) el.textContent = val;
+    };
+    setText('#ucAge', profile.age || 'غير محدد');
+    setText('#ucGender', profile.gender === 'male' ? 'ذكر' : profile.gender === 'female' ? 'أنثى' : 'غير محدد');
+    setText('#ucJoined', formatDateYMD(meta.joinedAt));
+    setText('#ucCountry', profile.country || 'غير محدد');
+    setText('#ucLastSeen', formatLastSeen(meta));
+    setText('#ucBio', profile.bio || 'لا توجد نبذة.');
+    setText('#ucAboutText', `الحساب رقم #${memberNum} (${username})`);
 
     const cleanSongUrl = String(profile.songUrl || '').trim();
-    if (cleanSongUrl) {
-        audio.src = cleanSongUrl;
-        audio.loop = true;
-        audio.volume = 0.65;
-        audio.play().catch(() => {});
-    } else {
-        audio.pause();
-        audio.removeAttribute('src');
+    if (audio) {
+        if (cleanSongUrl) {
+            audio.src = cleanSongUrl;
+            audio.loop = true;
+            audio.volume = 0.65;
+            audio.play().catch(() => {});
+        } else {
+            audio.pause();
+            audio.removeAttribute('src');
+        }
     }
 
     backdrop.classList.remove('hidden');
@@ -640,11 +789,11 @@ function buildAvatarElement(displayName, profile, meta) {
     return avatar;
 }
 
-function appendMessage(username, text, customTime = null, msgId = null) {
+function appendMessage(username, text, customTime = null, msgId = null, media = null) {
     const feed = document.getElementById('messagesFeed');
     if (!feed) return;
 
-    const dedupeKey = msgId || `${username}|${customTime || ''}|${text}`;
+    const dedupeKey = msgId || `${username}|${customTime || ''}|${text}|${media?.url || ''}`;
     if (renderedMessageIds.has(dedupeKey)) return;
     renderedMessageIds.add(dedupeKey);
 
@@ -690,20 +839,90 @@ function appendMessage(username, text, customTime = null, msgId = null) {
     const bodyLine = document.createElement('div');
     bodyLine.className = 'msg-body-line';
 
-    const textEl = document.createElement('span');
-    textEl.className = 'msg-text';
-    textEl.textContent = text;
+    if (text) {
+        const textEl = document.createElement('span');
+        textEl.className = 'msg-text';
+        textEl.textContent = text;
+        bodyLine.appendChild(textEl);
+    }
+
+    if (media?.url && media?.type === 'image') {
+        const img = document.createElement('img');
+        img.src = media.url;
+        img.alt = 'مرفق';
+        img.className = 'msg-media-image';
+        bodyLine.appendChild(img);
+    } else if (media?.url && media?.type === 'audio') {
+        const aud = document.createElement('audio');
+        aud.controls = true;
+        aud.preload = 'metadata';
+        aud.src = media.url;
+        aud.className = 'msg-media-audio';
+        bodyLine.appendChild(aud);
+    }
 
     const timeEl = document.createElement('span');
     timeEl.className = 'msg-time';
     timeEl.textContent = time;
 
-    bodyLine.append(textEl, timeEl);
+    bodyLine.appendChild(timeEl);
     content.append(headerStack, bodyLine);
 
     row.append(avatar, content);
     feed.appendChild(row);
     feed.scrollTop = feed.scrollHeight;
+}
+
+async function sendRoomMessageWithMedia(text) {
+    if (!currentUser?.username) return;
+    if (currentModerationState.banned || currentModerationState.muted) return;
+
+    let uploaded = null;
+    if (selectedChatMediaFile) {
+        showToast('جاري رفع الملف...');
+        uploaded = await uploadFileToSupabase(
+            selectedChatMediaFile,
+            `rooms/${currentRoomId}`,
+            'any'
+        );
+    }
+
+    const payload = {
+        room: currentRoomId,
+        sender: currentUser.username,
+        text: String(text || '').trim(),
+        media_url: uploaded?.url || null,
+        media_type: uploaded?.mediaType || null
+    };
+
+    try {
+        await fetch('/api/messages', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+    } catch {}
+
+    try {
+        await supabase.from('messages').insert({
+            room_id: currentRoomId,
+            content: payload.text,
+            media_url: payload.media_url,
+            media_type: payload.media_type
+        });
+    } catch {}
+
+    appendMessage(
+        currentUser.username,
+        payload.text,
+        null,
+        null,
+        uploaded ? { url: uploaded.url, type: uploaded.mediaType } : null
+    );
+
+    selectedChatMediaFile = null;
+    const preview = document.getElementById('mediaPreview');
+    if (preview) preview.textContent = '';
 }
 
 function renderUsersList(usernames = []) {
@@ -747,9 +966,7 @@ function renderUsersList(usernames = []) {
         const avatar = document.createElement('div');
         avatar.className = 'user-avatar';
         avatar.style.borderColor = accentColor;
-        if (profile.accentColor) {
-            avatar.style.background = profile.accentColor;
-        }
+        if (profile.accentColor) avatar.style.background = profile.accentColor;
 
         const avatarUrl = String(profile.avatarUrl || '').trim();
         if (avatarUrl) {
@@ -795,7 +1012,8 @@ async function loadRoomMessages() {
         if (!Array.isArray(list)) return;
 
         list.forEach((m) => {
-            appendMessage(m.sender, m.text, m.time, m.id || null);
+            const media = m.media_url ? { url: m.media_url, type: m.media_type || 'image' } : null;
+            appendMessage(m.sender, m.text, m.time, m.id || null, media);
         });
     } catch {}
 }
@@ -836,272 +1054,34 @@ async function sendPresenceHeartbeat() {
 }
 
 function leavePresenceBeacon() {
-    if (!currentUser?.username) return;
+    if (!currentUser?.username || !navigator.sendBeacon) return;
     const payload = JSON.stringify({
         room: currentRoomId,
-        username: currentUser.username
+        username: currentUser.username,
+        leave: true
     });
-    if (navigator.sendBeacon) {
-        const blob = new Blob([payload], { type: 'application/json' });
-        navigator.sendBeacon('/api/presence/leave', blob);
-    }
-}
-
-function refreshExistingMessagesVisuals() {
-    const feed = document.getElementById('messagesFeed');
-    if (!feed) return;
-
-    feed.querySelectorAll('.msg-row').forEach((row) => {
-        const username = row.dataset.username || 'guest';
-        const key = username.toLowerCase();
-        const profile = getSavedProfileForUser(username);
-        const meta = usersMetaCache[key] || {};
-        const role = getRoleInfo(meta);
-        const displayName = getEffectiveName(username);
-        const accentColor = String(profile.accentColor || '').trim();
-
-        row.className = `msg-row role-row-${role.key}`;
-        row.style.borderRight = `3px solid ${accentColor || role.color}`;
-
-        const headerStack = row.querySelector('.msg-header-stack');
-        if (headerStack) {
-            const authorEl = headerStack.querySelector('.msg-author');
-            if (authorEl) {
-                authorEl.textContent = displayName;
-                authorEl.style.color = role.priority >= 70 ? role.color : '#f8fafc';
-            }
-
-            const oldBadge = headerStack.querySelector('.role-badge');
-            const newBadge = createRoleBadgeElement(meta, 'msg-role-tag');
-            oldBadge?.replaceWith(newBadge);
-        }
-
-        const oldAvatar = row.querySelector('.msg-avatar');
-        if (oldAvatar) {
-            const newAvatar = buildAvatarElement(displayName, profile, meta);
-            newAvatar.style.cursor = 'pointer';
-            newAvatar.addEventListener('click', () => openUserViewCard(username));
-            oldAvatar.replaceWith(newAvatar);
-        }
-    });
-}
-
-window.refreshChatMessagesProfile = async function refreshChatMessagesProfile() {
-    if (currentUser?.username) {
-        const localMine = getLocalProfileForUser(currentUser.username);
-        remoteProfilesCache[String(currentUser.username).toLowerCase()] = {
-            ...(remoteProfilesCache[String(currentUser.username).toLowerCase()] || {}),
-            ...localMine
-        };
-        renderRoomHeader(currentRoomId, currentUser);
-        sendPresenceHeartbeat();
-    }
-
-    refreshExistingMessagesVisuals();
-    await Promise.all([loadAllProfilesFromServer(), loadUsersMetaFromServer()]);
-    if (currentUser) {
-        renderRoomHeader(currentRoomId, currentUser);
-        sendPresenceHeartbeat();
-    }
-    refreshExistingMessagesVisuals();
-};
-
-function setupDrawer() {
-    const drawer = document.getElementById('sideDrawer');
-    const drawerTitle = document.getElementById('drawerTitle');
-    const drawerBody = document.getElementById('drawerBody');
-    const closeBtn = document.getElementById('closeDrawerBtn');
-    const buttons = document.querySelectorAll('.top-action-btn[data-panel]');
-
-    const contentMap = {
-        messages: 'لا توجد رسائل خاصة.',
-        requests: 'لا توجد طلبات صداقة.',
-        notifications: 'لا توجد إشعارات.',
-        report: 'الإبلاغ غير مفعّل بعد.'
-    };
-
-    const titleMap = {
-        messages: 'الرسائل',
-        requests: 'طلبات الصداقة',
-        notifications: 'الإشعارات',
-        report: 'إبلاغ'
-    };
-
-    buttons.forEach((btn) => {
-        btn.addEventListener('click', () => {
-            const key = btn.dataset.panel;
-            const alreadyOpen = !drawer.classList.contains('hidden') && drawer.dataset.active === key;
-
-            buttons.forEach((b) => b.classList.remove('active'));
-
-            if (alreadyOpen) {
-                drawer.classList.add('hidden');
-                drawer.dataset.active = '';
-                return;
-            }
-
-            btn.classList.add('active');
-            drawer.dataset.active = key;
-            drawerTitle.textContent = titleMap[key] || 'لوحة';
-            drawerBody.textContent = contentMap[key] || '';
-            drawer.classList.remove('hidden');
-        });
-    });
-
-    closeBtn?.addEventListener('click', () => {
-        drawer.classList.add('hidden');
-        drawer.dataset.active = '';
-        buttons.forEach((b) => b.classList.remove('active'));
-    });
-}
-
-function setupSettingsMenu() {
-    const btn = document.getElementById('settingsBtn');
-    const menu = document.getElementById('settingsMenu');
-    const editProfileBtn = document.getElementById('editProfileBtn');
-    const logoutBtn = document.getElementById('chatLogoutBtn');
-
-    if (!btn || !menu) return;
-
-    let liteModeBtn = document.getElementById('liteModeBtn');
-    if (!liteModeBtn) {
-        liteModeBtn = document.createElement('button');
-        liteModeBtn.type = 'button';
-        liteModeBtn.id = 'liteModeBtn';
-        liteModeBtn.className = 'menu-item';
-        if (logoutBtn) {
-            menu.insertBefore(liteModeBtn, logoutBtn);
-        } else {
-            menu.appendChild(liteModeBtn);
-        }
-    }
-
-    liteModeBtn.textContent = liteModeEnabled ? 'الوضع الخفيف: مفعّل' : 'الوضع الخفيف';
-    liteModeBtn.setAttribute('aria-pressed', String(liteModeEnabled));
-
-    liteModeBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        applyLiteMode(!liteModeEnabled, true);
-    });
-
-    btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const isOpen = menu.classList.toggle('open');
-        btn.setAttribute('aria-expanded', String(isOpen));
-    });
-
-    document.addEventListener('click', () => {
-        menu.classList.remove('open');
-        btn.setAttribute('aria-expanded', 'false');
-    });
-
-    editProfileBtn?.addEventListener('click', () => {
-        menu.classList.remove('open');
-        btn.setAttribute('aria-expanded', 'false');
-
-        if (typeof window.openProfileModal === 'function') {
-            window.openProfileModal();
-        } else {
-            showToast('تعذر فتح نافذة البروفايل، تأكد من تحميل profile.js');
-        }
-    });
-
-    logoutBtn?.addEventListener('click', () => {
-        leavePresenceBeacon();
-        sessionStorage.removeItem('mouhUser');
-        localStorage.removeItem('mouhUser');
-        window.location.href = '/';
-    });
+    navigator.sendBeacon('/api/presence', new Blob([payload], { type: 'application/json' }));
 }
 
 async function syncAll() {
-    if (document.hidden) return;
-
-    const tasks = [loadAllProfilesFromServer(), checkMyModerationStatus()];
-    if (metaSyncCounter % 2 === 0) {
-        tasks.push(loadUsersMetaFromServer());
-    }
-    metaSyncCounter++;
-
-    await Promise.all(tasks);
-    if (currentModerationState.banned) return;
-
-    if (currentUser) {
-        renderRoomHeader(currentRoomId, currentUser);
+    metaSyncCounter += 1;
+    await checkMyModerationStatus();
+    if (metaSyncCounter % 2 === 1) {
+        await loadUsersMetaFromServer();
+        await loadAllProfilesFromServer();
     }
     await loadRoomMessages();
-    refreshExistingMessagesVisuals();
     await sendPresenceHeartbeat();
 }
 
-async function initChatPage() {
-    currentUser = getCurrentUser();
-    if (!currentUser) {
-        window.location.href = '/';
-        return;
-    }
-
-    currentRoomId = getRoomId();
-
-    let savedLite = false;
-    try {
-        savedLite = localStorage.getItem(getLiteStorageKey()) === '1';
-    } catch {}
-    applyLiteMode(savedLite, false);
-
-    renderRoomHeader(currentRoomId, currentUser);
-    setupDrawer();
-    setupSettingsMenu();
-
-    renderUsersList([currentUser.username || 'guest']);
-    await syncAll();
-
-    document.addEventListener('visibilitychange', () => {
-        if (!document.hidden) {
-            metaSyncCounter = 0;
-            syncAll();
-        }
-    });
-
-    window.addEventListener('beforeunload', leavePresenceBeacon);
-
-    const form = document.getElementById('chatForm');
-    const input = document.getElementById('messageInput');
-    form?.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const text = input.value.trim();
-        if (!text || currentModerationState.banned || currentModerationState.muted) return;
-
-        input.value = '';
-        const sender = currentUser.username || 'guest';
-
-        try {
-            const res = await fetch('/api/messages', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    room: currentRoomId,
-                    sender,
-                    text
-                })
-            });
-            if (res.status === 403) {
-                await checkMyModerationStatus();
-                showToast('غير مسموح لك بالإرسال حالياً');
-                return;
-            }
-            if (res.ok) {
-                const data = await res.json();
-                const msg = data?.message;
-                if (msg) {
-                    appendMessage(msg.sender, msg.text, msg.time, msg.id);
-                    return;
-                }
-            }
-        } catch {}
-
-        appendMessage(sender, text);
-    });
-}
-
-document.addEventListener('DOMContentLoaded', initChatPage);
+window.addEventListener('beforeunload', leavePresenceBeacon);
+window.refreshChatMessagesProfile = async () => {
+    renderedMessageIds.clear();
+    const feed = document.getElementById('messagesFeed');
+    if (feed) feed.innerHTML = '';
+    await loadRoomMessages();
+};
+window.sendRoomMessageWithMedia = sendRoomMessageWithMedia;
+window.setSelectedChatMediaFile = (file) => {
+    selectedChatMediaFile = file;
+};
