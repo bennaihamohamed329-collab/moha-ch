@@ -1,10 +1,25 @@
 (function () {
     const SWATCHES = ['#b91c1c', '#7c1d4c', '#0284c7', '#16a34a', '#9333ea', '#ea580c'];
 
+    const SUPABASE_URL = 'https://gzssjkhjmasanlxzkejt.supabase.co';
+    const SUPABASE_KEY = 'sb_publishable_X0F7qYsRzfv44vjg_4R3cA_EKqH_z6W';
+    const STORAGE_BUCKET = 'chat-media';
+    const REST_HEADERS = {
+        apikey: SUPABASE_KEY,
+        Authorization: `Bearer ${SUPABASE_KEY}`
+    };
+
+    const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+    const AUDIO_TYPES = ['audio/mpeg', 'audio/mp3', 'audio/ogg', 'audio/wav', 'audio/mp4', 'audio/aac'];
+
     let activeAudio = null;
     let currentEditingUser = null;
     let currentProfileData = {};
     let isViewOnlyMode = false;
+    let pendingAvatarFile = null;
+    let pendingBannerFile = null;
+    let pendingAvatarPreviewUrl = '';
+    let pendingBannerPreviewUrl = '';
 
     function getSessionUser() {
         const raw = sessionStorage.getItem('mouhUser') || localStorage.getItem('mouhUser');
@@ -29,9 +44,88 @@
         }
     }
 
+    function revokeTempPreviews() {
+        if (pendingAvatarPreviewUrl) {
+            URL.revokeObjectURL(pendingAvatarPreviewUrl);
+            pendingAvatarPreviewUrl = '';
+        }
+        if (pendingBannerPreviewUrl) {
+            URL.revokeObjectURL(pendingBannerPreviewUrl);
+            pendingBannerPreviewUrl = '';
+        }
+        pendingAvatarFile = null;
+        pendingBannerFile = null;
+    }
+
+    function validateMediaFile(file, kind) {
+        if (!file) throw new Error('لم يتم اختيار ملف.');
+        const isImg = IMAGE_TYPES.includes(file.type);
+        const isAud = AUDIO_TYPES.includes(file.type);
+
+        if (kind === 'image' && !isImg) throw new Error('اختر صورة فقط (JPG, PNG, WEBP, GIF).');
+        if (kind === 'audio' && !isAud) throw new Error('اختر ملفاً صوتياً فقط (MP3, OGG, WAV, AAC).');
+
+        const maxBytes = kind === 'audio' ? 20 * 1024 * 1024 : 8 * 1024 * 1024;
+        if (file.size > maxBytes) {
+            throw new Error(kind === 'audio' ? 'الحد الأقصى للأغنية 20MB.' : 'الحد الأقصى للصورة 8MB.');
+        }
+    }
+
+    async function uploadToSupabaseStorage(file, folder, username) {
+        const cleanUser = String(username || 'guest').toLowerCase().replace(/[^a-z0-9_-]/g, '');
+        const extMatch = file.name.toLowerCase().match(/\.[a-z0-9]+$/);
+        const ext = extMatch ? extMatch[0] : (file.type.startsWith('audio/') ? '.mp3' : '.png');
+        const path = `${folder}/${cleanUser}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`;
+
+        const res = await fetch(`${SUPABASE_URL}/storage/v1/object/${STORAGE_BUCKET}/${path}`, {
+            method: 'POST',
+            headers: {
+                ...REST_HEADERS,
+                'Content-Type': file.type || 'application/octet-stream',
+                'x-upsert': 'true'
+            },
+            body: file
+        });
+
+        if (!res.ok) {
+            const errText = await res.text().catch(() => '');
+            throw new Error(errText || 'فشل رفع الملف إلى Supabase Storage');
+        }
+
+        return `${SUPABASE_URL}/storage/v1/object/public/${STORAGE_BUCKET}/${path}`;
+    }
+
     async function fetchRemoteProfile(username) {
+        const key = String(username || '').toLowerCase();
         try {
-            const res = await fetch(`/api/profile/${encodeURIComponent(username)}`, { cache: 'no-store' });
+            const res = await fetch(
+                `${SUPABASE_URL}/rest/v1/profiles?username=eq.${encodeURIComponent(key)}&select=*`,
+                { headers: REST_HEADERS, cache: 'no-store' }
+            );
+            if (res.ok) {
+                const rows = await res.json();
+                const row = Array.isArray(rows) ? rows[0] : null;
+                if (row) {
+                    return {
+                        displayName: row.display_name || '',
+                        subtitle: row.subtitle || '',
+                        age: row.age || '',
+                        gender: row.gender || '',
+                        relation: row.relation || '',
+                        country: row.country || '',
+                        bio: row.bio || '',
+                        avatarUrl: row.avatar_url || '',
+                        bannerUrl: row.banner_url || '',
+                        songUrl: row.song_url || '',
+                        accentColor: row.accent_color || '#b91c1c',
+                        features: row.features || {}
+                    };
+                }
+            }
+        } catch {}
+
+        try {
+            const res = await fetch(`/api/profile/${encodeURIComponent(key)}`, { cache: 'no-store' });
             if (!res.ok) return null;
             const data = await res.json();
             return data?.profile || null;
@@ -47,6 +141,32 @@
         } catch {}
 
         try {
+            await fetch(`${SUPABASE_URL}/rest/v1/profiles?on_conflict=username`, {
+                method: 'POST',
+                headers: {
+                    ...REST_HEADERS,
+                    'Content-Type': 'application/json',
+                    Prefer: 'resolution=merge-duplicates,return=minimal'
+                },
+                body: JSON.stringify({
+                    username: key,
+                    display_name: profile.displayName || null,
+                    subtitle: profile.subtitle || null,
+                    age: profile.age || null,
+                    gender: profile.gender || null,
+                    relation: profile.relation || null,
+                    country: profile.country || null,
+                    bio: profile.bio || null,
+                    avatar_url: profile.avatarUrl || null,
+                    banner_url: profile.bannerUrl || null,
+                    song_url: profile.songUrl || null,
+                    accent_color: profile.accentColor || '#b91c1c',
+                    features: profile.features || {}
+                })
+            });
+        } catch {}
+
+        try {
             await fetch(`/api/profile/${encodeURIComponent(key)}`, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
@@ -57,27 +177,6 @@
         if (typeof window.refreshChatMessagesProfile === 'function') {
             window.refreshChatMessagesProfile();
         }
-    }
-
-    async function uploadSongFromDevice(file, username) {
-        const dotIdx = file.name.lastIndexOf('.');
-        const ext = dotIdx >= 0 ? file.name.slice(dotIdx).toLowerCase() : '.mp3';
-
-        const res = await fetch(`/api/upload-song?username=${encodeURIComponent(username)}`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/octet-stream',
-                'x-username': username,
-                'x-file-ext': ext
-            },
-            body: file
-        });
-
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data.songUrl) {
-            throw new Error(data.message || 'فشل رفع الأغنية');
-        }
-        return data.songUrl;
     }
 
     function stopProfileAudio() {
@@ -117,8 +216,8 @@
                 <div class="profile-banner" id="pfBanner">
                     <div class="banner-controls">
                         <div class="banner-actions edit-only">
-                            <button type="button" class="pf-icon-btn" id="pfBannerEditBtn" title="تغيير البانر">✎</button>
-                            <button type="button" class="pf-icon-btn" id="pfBannerClearBtn" title="إزالة البانر">✕</button>
+                            <button type="button" class="pf-icon-btn" id="pfBannerEditBtn" title="اختيار خلفية من الجهاز">✎</button>
+                            <button type="button" class="pf-icon-btn" id="pfBannerClearBtn" title="إزالة الخلفية">✕</button>
                         </div>
                         <button type="button" class="pf-icon-btn" id="pfCloseBtn" title="إغلاق">×</button>
                     </div>
@@ -143,12 +242,15 @@
                             <img id="pfAvatarImg" alt="">
                             <span class="avatar-empty">👤</span>
                             <div class="avatar-actions edit-only">
-                                <button type="button" class="pf-icon-btn" id="pfAvatarEditBtn" title="تغيير الأفاتار">✎</button>
-                                <button type="button" class="pf-icon-btn" id="pfAvatarClearBtn" title="إزالة الأفاتار">✕</button>
+                                <button type="button" class="pf-icon-btn" id="pfAvatarEditBtn" title="اختيار صورة من الجهاز">✎</button>
+                                <button type="button" class="pf-icon-btn" id="pfAvatarClearBtn" title="إزالة الصورة">✕</button>
                             </div>
                         </div>
                     </div>
                 </div>
+
+                <input type="file" id="pfAvatarFile" accept="image/*" hidden>
+                <input type="file" id="pfBannerFile" accept="image/*" hidden>
 
                 <div class="profile-tabs">
                     <button type="button" class="profile-tab active" data-pftab="info">معلوماتي</button>
@@ -211,12 +313,14 @@
                     <div class="tab-pane" data-pfpane="options">
                         <div class="form-grid-2">
                             <div class="pf-field">
-                                <label>رابط الأفاتار</label>
-                                <input type="text" id="pfAvatarUrl" placeholder="https://...">
+                                <label>صورة الحساب</label>
+                                <button type="button" class="pf-upload-btn edit-only" id="pfAvatarUploadBtn">اختيار صورة من الجهاز</button>
+                                <small class="pf-file-status" id="pfAvatarStatus">لم يتم اختيار ملف</small>
                             </div>
                             <div class="pf-field">
-                                <label>رابط البانر</label>
-                                <input type="text" id="pfBannerUrl" placeholder="https://...">
+                                <label>خلفية البروفايل</label>
+                                <button type="button" class="pf-upload-btn edit-only" id="pfBannerUploadBtn">اختيار خلفية من الجهاز</button>
+                                <small class="pf-file-status" id="pfBannerStatus">لم يتم اختيار ملف</small>
                             </div>
                         </div>
                         <div class="pf-field">
@@ -276,6 +380,7 @@
         const close = () => {
             closing = true;
             stopProfileAudio();
+            revokeTempPreviews();
             backdrop.classList.add('hidden');
             closing = false;
         };
@@ -302,6 +407,8 @@
         const session = getSessionUser();
         const target = String(targetUsername || session?.username || '').trim();
         if (!target) return;
+
+        revokeTempPreviews();
 
         const isOwner = session && String(session.username || '').toLowerCase() === target.toLowerCase();
         isViewOnlyMode = forceViewOnly || !isOwner;
@@ -354,23 +461,24 @@
         const relationSel = backdrop.querySelector('#pfRelation');
         const countrySel = backdrop.querySelector('#pfCountry');
         const bioTa = backdrop.querySelector('#pfBio');
-        const avatarUrlInput = backdrop.querySelector('#pfAvatarUrl');
-        const bannerUrlInput = backdrop.querySelector('#pfBannerUrl');
         const glowCb = backdrop.querySelector('#pfGlow');
         const hideCb = backdrop.querySelector('#pfHideStatus');
+
+        const avatarFileInput = backdrop.querySelector('#pfAvatarFile');
+        const bannerFileInput = backdrop.querySelector('#pfBannerFile');
+        const avatarStatus = backdrop.querySelector('#pfAvatarStatus');
+        const bannerStatus = backdrop.querySelector('#pfBannerStatus');
 
         ageSel.value = profile.age || '';
         genderSel.value = profile.gender || '';
         relationSel.value = profile.relation || '';
         countrySel.value = profile.country || '';
         bioTa.value = profile.bio || '';
-        avatarUrlInput.value = profile.avatarUrl || '';
-        bannerUrlInput.value = profile.bannerUrl || '';
         glowCb.checked = profile.features?.profileGlow !== false;
         hideCb.checked = Boolean(profile.features?.hideStatus);
         setAccent(accent);
 
-        [ageSel, genderSel, relationSel, countrySel, bioTa, avatarUrlInput, bannerUrlInput, glowCb, hideCb].forEach((el) => {
+        [ageSel, genderSel, relationSel, countrySel, bioTa, glowCb, hideCb].forEach((el) => {
             el.disabled = isViewOnlyMode;
         });
 
@@ -384,22 +492,85 @@
             backdrop.querySelector('#pfSubtitlePreview').textContent = currentProfileData.subtitle || `@${target}`;
             backdrop.querySelector('#pfSongLabel').textContent = currentProfileData.songUrl ? '♪ أغنية مفعلة' : '♪ بدون أغنية';
 
-            const bUrl = bannerUrlInput.value.trim();
+            const bUrl = pendingBannerPreviewUrl || String(currentProfileData.bannerUrl || '').trim();
             banner.style.backgroundImage = bUrl ? `url("${bUrl}")` : 'none';
+            bannerStatus.textContent = pendingBannerFile
+                ? `مختار: ${pendingBannerFile.name}`
+                : (bUrl ? 'خلفية محفوظة' : 'لم يتم اختيار ملف');
 
-            const aUrl = avatarUrlInput.value.trim();
+            const aUrl = pendingAvatarPreviewUrl || String(currentProfileData.avatarUrl || '').trim();
             if (aUrl) {
                 avatarImg.src = aUrl;
                 avatarBox.classList.add('has-avatar');
+                avatarStatus.textContent = pendingAvatarFile ? `مختار: ${pendingAvatarFile.name}` : 'صورة محفوظة';
             } else {
                 avatarImg.removeAttribute('src');
                 avatarBox.classList.remove('has-avatar');
+                avatarStatus.textContent = 'لم يتم اختيار ملف';
             }
         };
         syncPreview();
 
-        avatarUrlInput.oninput = syncPreview;
-        bannerUrlInput.oninput = syncPreview;
+        const handlePickAvatar = () => {
+            if (!isViewOnlyMode) avatarFileInput.click();
+        };
+        const handlePickBanner = () => {
+            if (!isViewOnlyMode) bannerFileInput.click();
+        };
+
+        backdrop.querySelector('#pfAvatarEditBtn').onclick = handlePickAvatar;
+        backdrop.querySelector('#pfAvatarUploadBtn').onclick = handlePickAvatar;
+
+        avatarFileInput.onchange = () => {
+            const file = avatarFileInput.files?.[0];
+            if (!file) return;
+            try {
+                validateMediaFile(file, 'image');
+                if (pendingAvatarPreviewUrl) URL.revokeObjectURL(pendingAvatarPreviewUrl);
+                pendingAvatarFile = file;
+                pendingAvatarPreviewUrl = URL.createObjectURL(file);
+                syncPreview();
+            } catch (err) {
+                alert(err.message);
+            } finally {
+                avatarFileInput.value = '';
+            }
+        };
+
+        backdrop.querySelector('#pfAvatarClearBtn').onclick = () => {
+            if (pendingAvatarPreviewUrl) URL.revokeObjectURL(pendingAvatarPreviewUrl);
+            pendingAvatarPreviewUrl = '';
+            pendingAvatarFile = null;
+            currentProfileData.avatarUrl = '';
+            syncPreview();
+        };
+
+        backdrop.querySelector('#pfBannerEditBtn').onclick = handlePickBanner;
+        backdrop.querySelector('#pfBannerUploadBtn').onclick = handlePickBanner;
+
+        bannerFileInput.onchange = () => {
+            const file = bannerFileInput.files?.[0];
+            if (!file) return;
+            try {
+                validateMediaFile(file, 'image');
+                if (pendingBannerPreviewUrl) URL.revokeObjectURL(pendingBannerPreviewUrl);
+                pendingBannerFile = file;
+                pendingBannerPreviewUrl = URL.createObjectURL(file);
+                syncPreview();
+            } catch (err) {
+                alert(err.message);
+            } finally {
+                bannerFileInput.value = '';
+            }
+        };
+
+        backdrop.querySelector('#pfBannerClearBtn').onclick = () => {
+            if (pendingBannerPreviewUrl) URL.revokeObjectURL(pendingBannerPreviewUrl);
+            pendingBannerPreviewUrl = '';
+            pendingBannerFile = null;
+            currentProfileData.bannerUrl = '';
+            syncPreview();
+        };
 
         backdrop.querySelector('#pfNameEditBtn').onclick = () => {
             const val = prompt('الاسم الظاهر:', currentProfileData.displayName || target);
@@ -417,30 +588,6 @@
             }
         };
 
-        backdrop.querySelector('#pfBannerEditBtn').onclick = () => {
-            const val = prompt('رابط البانر:', bannerUrlInput.value.trim());
-            if (val !== null) {
-                bannerUrlInput.value = val.trim();
-                syncPreview();
-            }
-        };
-        backdrop.querySelector('#pfBannerClearBtn').onclick = () => {
-            bannerUrlInput.value = '';
-            syncPreview();
-        };
-
-        backdrop.querySelector('#pfAvatarEditBtn').onclick = () => {
-            const val = prompt('رابط الأفاتار:', avatarUrlInput.value.trim());
-            if (val !== null) {
-                avatarUrlInput.value = val.trim();
-                syncPreview();
-            }
-        };
-        backdrop.querySelector('#pfAvatarClearBtn').onclick = () => {
-            avatarUrlInput.value = '';
-            syncPreview();
-        };
-
         const songFileInput = backdrop.querySelector('#pfSongFile');
         backdrop.querySelector('#pfSongPickBtn').onclick = () => songFileInput.click();
         songFileInput.onchange = async () => {
@@ -448,12 +595,16 @@
             if (!file) return;
             backdrop.querySelector('#pfSongLabel').textContent = '♪ جاري الرفع...';
             try {
-                const url = await uploadSongFromDevice(file, target);
+                validateMediaFile(file, 'audio');
+                const url = await uploadToSupabaseStorage(file, 'songs', target);
                 currentProfileData.songUrl = url;
                 syncPreview();
                 playProfileAudioAuto(url, modal);
-            } catch {
+            } catch (err) {
                 backdrop.querySelector('#pfSongLabel').textContent = '♪ فشل الرفع';
+                alert(err.message || 'فشل رفع الأغنية');
+            } finally {
+                songFileInput.value = '';
             }
         };
 
@@ -463,27 +614,50 @@
             syncPreview();
         };
 
-        backdrop.querySelector('#pfSaveBtn').onclick = async () => {
+        const saveBtn = backdrop.querySelector('#pfSaveBtn');
+        saveBtn.onclick = async () => {
             if (isViewOnlyMode) return;
-            const updated = {
-                ...currentProfileData,
-                age: ageSel.value,
-                gender: genderSel.value,
-                relation: relationSel.value,
-                country: countrySel.value,
-                bio: bioTa.value.trim(),
-                avatarUrl: avatarUrlInput.value.trim(),
-                bannerUrl: bannerUrlInput.value.trim(),
-                accentColor: accent,
-                features: {
-                    ...(currentProfileData.features || {}),
-                    profileGlow: glowCb.checked,
-                    hideStatus: hideCb.checked
+            saveBtn.disabled = true;
+            saveBtn.textContent = 'جاري الرفع والحفظ...';
+
+            try {
+                let avatarUrl = currentProfileData.avatarUrl || '';
+                let bannerUrl = currentProfileData.bannerUrl || '';
+
+                if (pendingAvatarFile) {
+                    avatarUrl = await uploadToSupabaseStorage(pendingAvatarFile, 'avatars', target);
                 }
-            };
-            await saveProfileEverywhere(target, updated);
-            stopProfileAudio();
-            backdrop.classList.add('hidden');
+                if (pendingBannerFile) {
+                    bannerUrl = await uploadToSupabaseStorage(pendingBannerFile, 'banners', target);
+                }
+
+                const updated = {
+                    ...currentProfileData,
+                    age: ageSel.value,
+                    gender: genderSel.value,
+                    relation: relationSel.value,
+                    country: countrySel.value,
+                    bio: bioTa.value.trim(),
+                    avatarUrl,
+                    bannerUrl,
+                    accentColor: accent,
+                    features: {
+                        ...(currentProfileData.features || {}),
+                        profileGlow: glowCb.checked,
+                        hideStatus: hideCb.checked
+                    }
+                };
+
+                await saveProfileEverywhere(target, updated);
+                revokeTempPreviews();
+                stopProfileAudio();
+                backdrop.classList.add('hidden');
+            } catch (err) {
+                alert(err.message || 'تعذر حفظ التعديلات');
+            } finally {
+                saveBtn.disabled = false;
+                saveBtn.textContent = 'حفظ التعديلات';
+            }
         };
 
         backdrop.classList.remove('hidden');
