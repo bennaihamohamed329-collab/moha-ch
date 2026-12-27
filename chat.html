@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MOUH CHAT | الدردشة</title>
+    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="chat.css">
+    <link rel="stylesheet" href="profile.css">
+</head>
+<body class="chat-body">
+    <div class="bg-animated">
+        <div class="glow-orb orb-1"></div>
+        <div class="glow-orb orb-2"></div>
+    </div>
+
+    <div class="chat-shell">
+        <header class="chat-topbar">
+            <div class="room-meta">
+                <a href="/room.html" class="back-btn" title="العودة للرومات">
+                    <i class="fa-solid fa-arrow-right"></i>
+                </a>
+                <div class="room-badge-box" id="roomBadgeBox">💬</div>
+                <div>
+                    <h1 class="room-title" id="roomTitle">الروم العامة</h1>
+                    <span class="room-sub" id="roomSub">متصل</span>
+                </div>
+            </div>
+
+            <nav class="top-actions" aria-label="أدوات الروم">
+                <button type="button" class="top-action-btn" data-panel="messages">
+                    <i class="fa-solid fa-envelope"></i>
+                    <span>رسالة</span>
+                </button>
+                <button type="button" class="top-action-btn" data-panel="requests">
+                    <i class="fa-solid fa-user-plus"></i>
+                    <span>طلب</span>
+                </button>
+                <button type="button" class="top-action-btn" data-panel="notifications">
+                    <i class="fa-solid fa-bell"></i>
+                    <span>إشعار</span>
+                </button>
+                <button type="button" class="top-action-btn" data-panel="report">
+                    <i class="fa-solid fa-flag"></i>
+                    <span>إبلاغ</span>
+                </button>
+
+                <div class="settings-wrap">
+                    <button type="button" class="top-action-btn settings-btn" id="settingsBtn" aria-expanded="false">
+                        <i class="fa-solid fa-gear"></i>
+                        <span>إعدادات</span>
+                    </button>
+
+                    <div class="settings-menu" id="settingsMenu" role="menu">
+                        <button type="button" class="menu-item" id="editProfileBtn" role="menuitem">
+                            <i class="fa-solid fa-user-pen"></i>
+                            <span>تعديل البروفايل</span>
+                        </button>
+                        <a href="/room.html" class="menu-item" role="menuitem">
+                            <i class="fa-solid fa-layer-group"></i>
+                            <span>قائمة الغرف</span>
+                        </a>
+                        <button type="button" class="menu-item danger" id="chatLogoutBtn" role="menuitem">
+                            <i class="fa-solid fa-right-from-bracket"></i>
+                            <span>خروج</span>
+                        </button>
+                    </div>
+                </div>
+            </nav>
+        </header>
+
+        <div class="chat-workspace">
+            <main class="chat-main">
+                <div class="drawer-panel hidden" id="sideDrawer">
+                    <div class="drawer-head">
+                        <span id="drawerTitle">الرسائل</span>
+                        <button type="button" id="closeDrawerBtn" class="icon-close" aria-label="إغلاق">
+                            <i class="fa-solid fa-xmark"></i>
+                        </button>
+                    </div>
+                    <div class="drawer-body" id="drawerBody"></div>
+                </div>
+
+                <div class="messages-feed" id="messagesFeed"></div>
+
+                <form class="chat-composer" id="chatForm">
+                    <input type="text" id="messageInput" placeholder="اكتب رسالتك هنا..." autocomplete="off" required>
+                    <button type="submit" class="send-btn">
+                        <i class="fa-solid fa-paper-plane"></i>
+                        <span>إرسال</span>
+                    </button>
+                </form>
+            </main>
+
+            <aside class="users-sidebar">
+                <div class="sidebar-title">المتصلون</div>
+                <ul class="users-list" id="usersList"></ul>
+            </aside>
+        </div>
+    </div>
+
+    <div class="toast" id="toastBox" hidden></div>
+
+    <script src="profile.js"></script>
+    <script src="chat.js"></script>
+</body>
+</html>
