@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MOUH CHAT</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+    <div class="bg-animated">
+        <div class="glow-orb orb-1"></div>
+        <div class="glow-orb orb-2"></div>
+    </div>
+
+    <div class="login-container">
+        <div class="logo-area">
+            <div class="logo-icon">
+                <i class="fa-solid fa-comments"></i>
+            </div>
+            <h1 class="logo-title">MOUH CHAT</h1>
+            <p class="logo-subtitle" id="authSubtitle">Connect in silence. Real-time private messaging.</p>
+        </div>
+
+        <div id="authMessage" class="auth-message" hidden></div>
+
+        <!-- Login Form -->
+        <form id="loginForm">
+            <div class="form-group">
+                <label for="loginUsername">Username</label>
+                <div class="input-wrapper">
+                    <i class="fa-regular fa-user"></i>
+                    <input type="text" id="loginUsername" placeholder="Enter your username" required>
+                </div>
+            </div>
+
+            <div class="form-group">
+                <label for="loginPassword">Password</label>
+                <div class="input-wrapper">
+                    <i class="fa-solid fa-lock"></i>
+                    <input type="password" id="loginPassword" placeholder="••••••••" required>
+                    <i class="fa-regular fa-eye eye-icon" data-target="loginPassword"></i>
+                </div>
+            </div>
+
+            <div class="options-row">
+                <label class="remember-me">
+                    <input type="checkbox" id="rememberMe">
+                    <span>Remember me</span>
+                </label>
+                <a href="#" class="forgot-link" id="forgotLink">Forgot Password?</a>
+            </div>
+
+            <button type="submit" class="submit-btn">MOUH CHAT</button>
+
+            <p class="signup-text">
+                Don't have an account? <a href="#" id="showSignup">Sign Up</a>
+            </p>
+        </form>
+
+        <!-- Sign Up Form -->
+        <form id="signupForm" hidden>
+            <div class="form-group">
+                <label for="signupUsername">Username</label>
+                <div class="input-wrapper">
+                    <i class="fa-regular fa-user"></i>
+                    <input type="text" id="signupUsername" placeholder="Choose a username" minlength="3" maxlength="24" required>
+                </div>
+            </div>
+
+            <div class="form-group">
+                <label for="signupPassword">Password</label>
+                <div class="input-wrapper">
+                    <i class="fa-solid fa-lock"></i>
+                    <input type="password" id="signupPassword" placeholder="At least 6 characters" minlength="6" required>
+                    <i class="fa-regular fa-eye eye-icon" data-target="signupPassword"></i>
+                </div>
+            </div>
+
+            <div class="form-group">
+                <label for="signupConfirmPassword">Confirm Password</label>
+                <div class="input-wrapper">
+                    <i class="fa-solid fa-shield-halved"></i>
+                    <input type="password" id="signupConfirmPassword" placeholder="Repeat password" minlength="6" required>
+                </div>
+            </div>
+
+            <button type="submit" class="submit-btn">Create Account</button>
+
+            <p class="signup-text">
+                Already have an account? <a href="#" id="showLogin">Sign In</a>
+            </p>
+        </form>
+
+        <div class="divider">Or continue with</div>
+
+        <div class="social-login">
+            <button type="button" class="social-btn"><i class="fa-brands fa-discord"></i></button>
+            <button type="button" class="social-btn"><i class="fa-brands fa-github"></i></button>
+            <button type="button" class="social-btn"><i class="fa-brands fa-google"></i></button>
+        </div>
+
+        <div class="footer-note">v1.0.0 • Secured & Encrypted</div>
+    </div>
+
+    <script src="script.js"></script>
+</body>
+</html>
