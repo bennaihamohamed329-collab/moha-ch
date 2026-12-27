@@ -62,36 +62,47 @@ document.querySelectorAll('.eye-icon').forEach((icon) => {
     });
 });
 
-// تحويل اسم المستخدم إلى إيميل داخلي مخفي حتى لا نطلب إيميل من المستخدم
+// تحويل اسم المستخدم إلى إيميل داخلي مخفي بصيغة مقبولة في Supabase Auth
+function normalizeUsername(username) {
+    return username.toLowerCase().replace(/[^a-z0-9._-]/g, '');
+}
+
 function usernameToEmail(username) {
-    return `${username.toLowerCase().replace(/[^a-z0-9._-]/g, '')}@mouhchat.local`;
+    const clean = normalizeUsername(username);
+    return clean ? `${clean}@mouhchat.com` : '';
 }
 
 // تسجيل الدخول
 loginForm.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const username = document.getElementById('loginUsername').value.trim();
+    const rawUsername = document.getElementById('loginUsername').value.trim();
+    const email = usernameToEmail(rawUsername);
     const password = document.getElementById('loginPassword').value;
     const btn = loginForm.querySelector('.submit-btn');
     const originalText = btn.textContent;
+
+    if (!email) {
+        showMessage('Use English letters, numbers, dots, or underscores in username.', 'error');
+        return;
+    }
 
     btn.disabled = true;
     btn.textContent = 'Please wait...';
     clearMessage();
 
     const { data, error } = await supabase.auth.signInWithPassword({
-        email: usernameToEmail(username),
+        email,
         password
     });
 
-    if (error) {
-        showMessage('Invalid username or password.', 'error');
+    if (error || !data.user) {
+        showMessage(error?.message || 'Invalid username or password.', 'error');
         btn.disabled = false;
         btn.textContent = originalText;
         return;
     }
 
-    const userObj = { id: data.user.id, username };
+    const userObj = { id: data.user.id, username: rawUsername };
     const storage = document.getElementById('rememberMe')?.checked ? localStorage : sessionStorage;
     storage.setItem('mouhUser', JSON.stringify(userObj));
 
@@ -104,9 +115,20 @@ loginForm.addEventListener('submit', async (e) => {
 // إنشاء حساب جديد
 signupForm.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const username = document.getElementById('signupUsername').value.trim();
+    const rawUsername = document.getElementById('signupUsername').value.trim();
+    const email = usernameToEmail(rawUsername);
     const password = document.getElementById('signupPassword').value;
     const confirmPassword = document.getElementById('signupConfirmPassword').value;
+
+    if (!email || email.length < 15) {
+        showMessage('Username must contain at least 3 English characters or numbers.', 'error');
+        return;
+    }
+
+    if (password.length < 6) {
+        showMessage('Password must be at least 6 characters.', 'error');
+        return;
+    }
 
     if (password !== confirmPassword) {
         showMessage('Passwords do not match.', 'error');
@@ -120,7 +142,7 @@ signupForm.addEventListener('submit', async (e) => {
     clearMessage();
 
     const { data, error } = await supabase.auth.signUp({
-        email: usernameToEmail(username),
+        email,
         password
     });
 
@@ -132,15 +154,19 @@ signupForm.addEventListener('submit', async (e) => {
     }
 
     if (data.user) {
-        await supabase.from('profiles').insert({
+        const { error: profileError } = await supabase.from('profiles').insert({
             id: data.user.id,
-            username
+            username: rawUsername
         });
-    }
 
-    const userObj = { id: data.user.id, username };
-    const storage = document.getElementById('rememberMe')?.checked ? localStorage : sessionStorage;
-    storage.setItem('mouhUser', JSON.stringify(userObj));
+        if (profileError) {
+            console.error('Profile insert error:', profileError);
+        }
+
+        const userObj = { id: data.user.id, username: rawUsername };
+        const storage = document.getElementById('rememberMe')?.checked ? localStorage : sessionStorage;
+        storage.setItem('mouhUser', JSON.stringify(userObj));
+    }
 
     showMessage('Account created! Redirecting to room...', 'success');
     setTimeout(() => {
