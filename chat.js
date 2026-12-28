@@ -2,7 +2,9 @@ const SUPABASE_URL = 'https://gzssjkhjmasanlxzkejt.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_X0F7qYsRzfv44vjg_4R3cA_EKqH_z6W';
 const STORAGE_BUCKET = 'chat-media';
 const MESSAGES_TABLE = 'messages';
-const sbClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+const sbClient = window.supabase?.createClient
+    ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY)
+    : null;
 
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 const AUDIO_TYPES = ['audio/mpeg', 'audio/mp3', 'audio/ogg', 'audio/wav', 'audio/mp4', 'audio/aac'];
@@ -84,7 +86,7 @@ function showToast(text) {
     clearTimeout(showToast._timer);
     showToast._timer = setTimeout(() => {
         box.hidden = true;
-    }, 2400);
+    }, 2600);
 }
 
 function validateMediaFile(file, kind = 'any') {
@@ -104,18 +106,19 @@ function validateMediaFile(file, kind = 'any') {
 }
 
 async function uploadFileToSupabase(file, folder = 'uploads', kind = 'any') {
+    if (!sbClient) throw new Error('عميل Supabase غير جاهز.');
     const { isAud } = validateMediaFile(file, kind);
     const ext = file.name.split('.').pop()?.toLowerCase() || (isAud ? 'mp3' : 'jpg');
     const safeName = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
     const filePath = `${folder}/${safeName}`;
 
-    const { error } = await supabase.storage
+    const { error } = await sbClient.storage
         .from(STORAGE_BUCKET)
         .upload(filePath, file, { cacheControl: '3600', upsert: false });
 
     if (error) throw error;
 
-    const { data } = supabase.storage.from(STORAGE_BUCKET).getPublicUrl(filePath);
+    const { data } = sbClient.storage.from(STORAGE_BUCKET).getPublicUrl(filePath);
     return {
         url: data.publicUrl,
         mediaType: isAud ? 'audio' : 'image',
@@ -312,16 +315,35 @@ function renderUsersList(usernames = []) {
     if (!list) return;
     const unique = [...new Set(usernames.map((u) => String(u || '').trim()).filter(Boolean))];
     list.innerHTML = '';
+
     unique.forEach((uname) => {
+        const key = uname.toLowerCase();
+        const profile = getSavedProfileForUser(key);
+        const meta = usersMetaCache[key] || {};
+        const displayName = getEffectiveName(uname);
+
         const li = document.createElement('li');
         li.className = 'user-item';
-        li.textContent = `${getEffectiveName(uname)} • متصل`;
+        li.style.display = 'flex';
+        li.style.alignItems = 'center';
+        li.style.gap = '8px';
+
+        const avatar = buildAvatarElement(displayName, profile, meta);
+        avatar.style.width = '28px';
+        avatar.style.height = '28px';
+        avatar.style.flexShrink = '0';
+
+        const label = document.createElement('span');
+        label.textContent = `${displayName} • متصل`;
+
+        li.append(avatar, label);
         list.appendChild(li);
     });
 }
 
 async function fetchRoomMessages() {
-    const { data, error } = await supabase
+    if (!sbClient) return;
+    const { data, error } = await sbClient
         .from(MESSAGES_TABLE)
         .select('*')
         .eq('room', currentRoomId)
@@ -330,7 +352,6 @@ async function fetchRoomMessages() {
 
     if (error) {
         console.error('fetchRoomMessages error:', error);
-        showToast('تعذر جلب الرسائل من Supabase');
         return;
     }
 
@@ -351,6 +372,10 @@ async function sendChatMessage(text, media = null) {
     const cleanText = String(text || '').trim();
     if (!cleanText && !media) return;
     if (!currentUser?.username) return;
+    if (!sbClient) {
+        showToast('عميل Supabase غير جاهز');
+        return;
+    }
 
     const payload = {
         room: currentRoomId,
@@ -360,7 +385,7 @@ async function sendChatMessage(text, media = null) {
         media_type: media?.mediaType || media?.type || null
     };
 
-    const { data, error } = await supabase
+    const { data, error } = await sbClient
         .from(MESSAGES_TABLE)
         .insert(payload)
         .select()
@@ -368,7 +393,7 @@ async function sendChatMessage(text, media = null) {
 
     if (error) {
         console.error('sendChatMessage error:', error);
-        showToast('فشل إرسال الرسالة (تحقق من جدول messages و RLS)');
+        showToast(`فشل الإرسال: ${error.message || 'تحقق من RLS/الجدول'}`);
         return;
     }
 
@@ -382,11 +407,12 @@ async function sendChatMessage(text, media = null) {
 }
 
 function setupRealtimeAndPresence() {
+    if (!sbClient || !currentUser?.username) return;
     if (presenceChannel) {
-        supabase.removeChannel(presenceChannel);
+        sbClient.removeChannel(presenceChannel);
     }
 
-    presenceChannel = supabase.channel(`room:${currentRoomId}`, {
+    presenceChannel = sbClient.channel(`room:${currentRoomId}`, {
         config: { presence: { key: String(currentUser.username).toLowerCase() } }
     });
 
@@ -428,12 +454,86 @@ async function syncAll() {
     await fetchRoomMessages();
 }
 
+function openProfileEditorModal() {
+    const key = String(currentUser?.username || 'guest').toLowerCase();
+    const current = getSavedProfileForUser(key);
+
+    let modal = document.getElementById('quickProfileModal');
+    if (!modal) {
+        modal = document.createElement('div');
+        modal.id = 'quickProfileModal';
+        modal.style.cssText =
+            'position:fixed;inset:0;background:rgba(0,0,0,.7);display:flex;align-items:center;justify-content:center;z-index:9999;padding:16px;';
+        modal.innerHTML = `
+            <div style="background:#111827;color:#f8fafc;border:1px solid #334155;border-radius:14px;width:100%;max-width:400px;padding:18px;display:grid;gap:10px;">
+                <h3 style="margin:0;font-size:17px;">تعديل البروفايل</h3>
+                <label style="font-size:13px;">الاسم الظاهر</label>
+                <input id="qpDisplayName" type="text" style="padding:8px 10px;border-radius:8px;border:1px solid #475569;background:#0f172a;color:#fff;">
+                <label style="font-size:13px;">لون التمييز</label>
+                <input id="qpAccent" type="color" style="width:100%;height:38px;border:none;background:transparent;">
+                <label style="font-size:13px;">صورة الحساب من الجهاز</label>
+                <input id="qpAvatarFile" type="file" accept="image/*">
+                <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px;">
+                    <button type="button" id="qpCancelBtn" style="padding:8px 14px;border-radius:8px;border:1px solid #475569;background:#1e293b;color:#fff;cursor:pointer;">إلغاء</button>
+                    <button type="button" id="qpSaveBtn" style="padding:8px 14px;border-radius:8px;border:none;background:#2563eb;color:#fff;cursor:pointer;">حفظ</button>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(modal);
+
+        modal.querySelector('#qpCancelBtn').addEventListener('click', () => modal.remove());
+        modal.addEventListener('click', (e) => {
+            if (e.target === modal) modal.remove();
+        });
+    }
+
+    modal.querySelector('#qpDisplayName').value = current.displayName || '';
+    modal.querySelector('#qpAccent').value = current.accentColor || '#7c1d4c';
+
+    const saveBtn = modal.querySelector('#qpSaveBtn');
+    saveBtn.onclick = async () => {
+        saveBtn.disabled = true;
+        saveBtn.textContent = 'جاري الحفظ...';
+        try {
+            const displayName = modal.querySelector('#qpDisplayName').value.trim();
+            const accentColor = modal.querySelector('#qpAccent').value;
+            const file = modal.querySelector('#qpAvatarFile').files?.[0] || null;
+
+            let avatarUrl = current.avatarUrl || '';
+            if (file) {
+                const uploaded = await uploadFileToSupabase(file, `avatars/${key}`, 'image');
+                avatarUrl = uploaded.url;
+            }
+
+            const merged = { ...current, displayName, accentColor, avatarUrl };
+            localStorage.setItem(`mouhProfile_${key}`, JSON.stringify(merged));
+            remoteProfilesCache[key] = merged;
+
+            renderRoomHeader(currentRoomId, currentUser);
+            renderUsersList([currentUser.username]);
+            setupRealtimeAndPresence();
+            showToast('تم حفظ البروفايل');
+            modal.remove();
+        } catch (err) {
+            showToast(err.message || 'تعذر حفظ البروفايل');
+        } finally {
+            saveBtn.disabled = false;
+            saveBtn.textContent = 'حفظ';
+        }
+    };
+}
+
 function bindTopControls() {
     const settingsBtn = document.getElementById('settingsBtn');
     const settingsMenu = document.getElementById('settingsMenu');
     settingsBtn?.addEventListener('click', () => {
         const isOpen = settingsMenu?.classList.toggle('open');
         settingsBtn.setAttribute('aria-expanded', String(Boolean(isOpen)));
+    });
+
+    document.getElementById('editProfileBtn')?.addEventListener('click', () => {
+        settingsMenu?.classList.remove('open');
+        openProfileEditorModal();
     });
 
     document.getElementById('chatLogoutBtn')?.addEventListener('click', () => {
